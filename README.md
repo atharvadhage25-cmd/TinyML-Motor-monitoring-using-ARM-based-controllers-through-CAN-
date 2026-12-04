@@ -1,0 +1,1 @@
+# TinyML-Motor-monitoring-using-ARM-based-controllers-through-CAN-
