@@ -720,7 +720,7 @@ This sends:
 | Byte 1   | *0x2D* | Write to POWER_CTL       |
 | Byte 2   | *0x08* | Set measurement-mode bit |
 
-## hird function: Read multiple registers
+## Third function: Read multiple registers
 
 This is especially important for our project.
 
@@ -804,3 +804,679 @@ if (ADXL345_ReadMultiple(0x32, accelData, 6) == HAL_OK)
 ```
 
 **Why is this better?** All six bytes are read while CS remains LOW. This gives us a single continuous burst transaction, which is useful when collecting vibration data.
+
+**Fourth function: Verify the ADXL345**
+
+Before configuring the sensor, we should confirm that the STM32 can communicate with it.
+
+he ADXL345 has a device-identification register:
+
+- Register address: *0x00*
+- Expected value: *0xE5*
+
+creating a verification function.
+
+```c
+HAL_StatusTypeDef ADXL345_CheckDevice(void)
+
+{
+
+    uint8_t id = 0;
+
+    HAL_StatusTypeDef status =
+
+        ADXL345_ReadRegister(0x00, &id);
+
+    if (status != HAL_OK)
+
+    {
+
+        return status;
+
+    }
+
+    if (id != 0xE5)
+
+    {
+
+        return HAL_ERROR;
+
+    }
+
+    return HAL_OK;
+
+}
+```
+
+We are going to call it after
+
+***MX_SPI1_Init()***
+
+and after GPIO initialization
+
+```c
+if (ADXL345_CheckDevice() == HAL_OK)
+
+{
+
+    // ADXL345 detected successfully
+
+}
+
+else
+
+{
+
+    // Communication failed or device ID is incorrect
+
+}
+```
+
+xpected result
+
+Register address
+
+**0x00**
+
+Expected device ID,
+
+# **0xE5**
+
+Decimal equivalent
+
+**229**
+
+if we receive anyother value like 0x00 or 0xFF or another unexpected value that doesn’t mean our sensor is broken it means we need to check wiring and configuration again even having different SPI mode can cause such possibility
+
+**SPI – Complete ADXL345 comfiguration and reading X,Y, Z acceleration**
+
+Now that we have the SPI driver functions, let's configure the ADXL345 for our motor vibration-monitoring project.
+
+Our objective is to make the sensor continuously measure acceleration along three axes and retrieve those measurements through SPI.
+
+**The kind of configuration we need**
+
+The ADXL345 supports several measurement ranges and output data rates.
+
+For our initial testing, we'll use:
+
+| Parameter         | Initial setting | Reason                             |
+|-------------------|-----------------|------------------------------------|
+| Measurement range | ±4 g            | More headroom for motor vibration  |
+| Resolution        | Full resolution | Consistent scale across ranges     |
+| Output data rate  | 400 Hz          | Good initial rate for testing      |
+| SPI mode          | Mode 3          | Our selected ADXL345 configuration |
+| Measurement mode  | Enabled         | Starts acceleration measurement    |
+
+These are starting values, not our final TinyML sampling configuration. We'll later select the rate based on the motor's vibration frequency range and the model's requirements.
+
+## Configure the ADXL345 registers
+
+Three registers are particularly important.
+
+**A. BW_RATE – Address** ***0x2C***
+
+Controls the output data rate.
+
+For 400Hz
+
+We need to write
+
+```c
+ADXL345_WriteRegister(0x2C, 0x0C);
+```
+
+Why ***0x0C***?
+
+The lower four bits of BW_RATE select the output data rate. The value ***0x0C*** corresponds to 400 Hz.
+
+**B. DATA_FORMAT – Address** ***0x31***
+
+Controls the measurement range and data representation.
+
+For ±4 g with full resolution:
+
+```c
+ADXL345_WriteRegister(0x31, 0x09);
+```
+
+Breaking down ***0x09***:
+
+| Bit   | Value | Meaning              |
+|-------|-------|----------------------|
+| D3    | 1     | Full-resolution mode |
+| D2    | 0     | Right-justified data |
+| D1:D0 | *01*  | ±4 g range           |
+
+**C. POWER_CTL – Address** ***0x2D***
+
+Enables measurement mode.
+
+```c
+ADXL345_WriteRegister(0x2D, 0x08);
+```
+
+D3 = 1 enables measurement mode.
+
+**We need to create Sensor Initialization function**
+
+Lets Combine these operations
+
+```c
+HAL_StatusTypeDef ADXL345_Init(void)
+
+{
+
+    uint8_t id = 0;
+
+    // Verify sensor identity
+
+    if (ADXL345_ReadRegister(0x00, &id) != HAL_OK)
+
+    {
+
+        return HAL_ERROR;
+
+    }
+
+    if (id != 0xE5)
+
+    {
+
+        return HAL_ERROR;
+
+    }
+
+    // Configure output data rate: 400 Hz
+
+    if (ADXL345_WriteRegister(0x2C, 0x0C) != HAL_OK)
+
+    {
+
+        return HAL_ERROR;
+
+    }
+
+    // Configure range: +/-4g, full resolution
+
+    if (ADXL345_WriteRegister(0x31, 0x09) != HAL_OK)
+
+    {
+
+        return HAL_ERROR;
+
+    }
+
+    // Enable measurement mode
+
+    if (ADXL345_WriteRegister(0x2D, 0x08) != HAL_OK)
+
+    {
+
+        return HAL_ERROR;
+
+    }
+
+    return HAL_OK;
+
+}
+```
+
+it will come after initializing SPI and GPIO:
+
+```c
+if (ADXL345_Init() == HAL_OK)
+
+{
+
+    // Sensor initialized
+
+}
+
+else
+
+{
+
+    // Sensor initialization failed
+
+}
+```
+
+the sequence is really important first we need to verify the sensor, then configure its operating parameters and then enable measurement
+
+## Read the X, Y and Z acceleration values
+
+The ADXL345 does not directly send a floating-point acceleration value. It stores each axis as a **16-bit signed integer**, split across two 8-bit registers.
+
+For example, the X-axis registers are:
+
+- *DATAX0* = *0x32* (lower byte)
+- *DATAX1* = *0x33* (upper byte)
+
+We need to combine those lower bits and upper bites to get full data
+
+how can we do that
+
+we need to left shift the higher bits by 8 bit and OR ing with lower bits that will combine both bits into 16bit data
+
+In C, we combine them like this:
+
+```c
+int16_t x;
+
+x = (int16_t) ((uint16_t)data[1] << 8 | (uint16_t)data[0]);
+```
+
+Why ***int16_t***?
+
+Because acceleration can be positive or negative. A signed 16-bit integer represents values from −32768 to +32767.
+
+## Lets Create the XYZ reading function
+
+```c
+HAL_StatusTypeDef ADXL345_ReadXYZ(int16_t *x,
+
+                                  int16_t *y,
+
+                                  int16_t *z)
+
+{
+
+    uint8_t data[6];
+
+    if (x == NULL || y == NULL || z == NULL)
+
+    {
+
+        return HAL_ERROR;
+
+    }
+
+    if (ADXL345_ReadMultiple(0x32, data, 6) != HAL_OK)
+
+    {
+
+        return HAL_ERROR;
+
+    }
+
+    *x = (int16_t)((uint16_t)data[1] << 8 | data[0]);
+
+    *y = (int16_t)((uint16_t)data[3] << 8 | data[2]);
+
+    *z = (int16_t)((uint16_t)data[5] << 8 | data[4]);
+
+    return HAL_OK;
+
+}
+```
+
+The six received bytes are arranged like this:
+
+| Array index | Register | Axis   |
+|-------------|----------|--------|
+| *data[0]*   | *DATAX0* | X low  |
+| *data[1]*   | *DATAX1* | X high |
+| *data[2]*   | *DATAY0* | Y low  |
+| *data[3]*   | *DATAY1* | Y high |
+| *data[4]*   | *DATAZ0* | Z low  |
+| *data[5]*   | *DATAZ1* | Z high |
+
+Notice that the low byte arrives first, but we place the high byte in the upper 8 bits.
+
+**Need to convert raw values into acceleration**
+
+In full-resolution mode, the ADXL345 has approximately **3.9 mg/LSB**, or:
+
+0.0039g/LSB
+
+### Therefore:
+
+**Acceleration(g) = RawValue \* 0.0039**
+
+Example:
+
+If the raw X value is 384:
+
+X = 384 \* 0.0039
+
+$X \approx 1.498g$
+
+In C
+
+```c
+float ax, ay, az;
+
+ax = x * 0.0039f;
+
+ay = y * 0.0039f;
+
+az = z * 0.0039f;
+```
+
+For better accuracy, we will eventually calibrate the sensor and use its actual sensitivity rather than relying only on the nominal value.
+
+**Test the sensor**
+
+In our main loop we can directly put this function
+
+```c
+int16_t x, y, z;
+
+if (ADXL345_ReadXYZ(&x, &y, &z) == HAL_OK)
+
+{
+
+    
+
+}
+```
+
+When the sensor is stationary, one axis should show approximately ±1 g due to gravity, depending on its physical orientation. The other two should be near zero, subject to sensor noise and alignment.
+
+# SPI – Part 10: ADXL345 Data-Ready Interrupt and FIFO
+
+Suppose our STM32 continuously executes:
+
+```c
+while (1)
+
+{
+
+    ADXL345_ReadXYZ(&x, &y, &z);
+
+}
+```
+
+How does the STM32 know when the ADXL345 has produced a fresh measurement?
+
+It doesn't. It might read the same sample multiple times or read at irregular intervals.
+
+For our motor vibration-monitoring system, we need **consistent and predictable sample acquisition**.
+
+That's where Data-Ready interrupts and FIFO become important.
+
+## 1. What is a Data-Ready interrupt?
+
+The ADXL345 continuously measures acceleration internally.
+
+Whenever a new measurement is available, it can notify the STM32 through its interrupt output pin.
+
+Instead of continuously asking the sensor whether data is available, we let the sensor notify the STM32.
+
+This is an example of **interrupt-driven sensor acquisition**.
+
+## Which ADXL345 pin generates the interrupt?
+
+The ADXL345 provides two interrupt output pins:
+
+| Pin  | Purpose            |
+|------|--------------------|
+| INT1 | Interrupt output 1 |
+| INT2 | Interrupt output 2 |
+
+We can configure either pin to generate Data-Ready.
+
+For our initial implementation, let's use INT1.
+
+Which registers configure Data-Ready?
+
+Two registers are important.
+
+**INT_ENABLE – Address** ***0x2E***
+
+Controls which interrupt sources are enabled.
+
+Data-Ready corresponds to bit D7.
+
+```c
+ADXL345_WriteRegister(0x2E, 0x80);
+```
+
+Only the Data-Ready interrupt is enabled.
+
+**INT_MAP – Address** ***0x2F***
+
+*Selects whether each interrupt source goes to INT1 or INT2.*
+
+*For Data-Ready:*
+
+- D7 = 0 → INT1
+- D7 = 1 → INT2
+
+*So, to route Data-Ready to INT1:*
+
+```c
+ADXL345_WriteRegister(0x2F, 0x00);
+```
+
+**This is the default mapping for Data-Ready.**
+
+**We also need to configure STM32 GPIO interrupt according to our sensor INT1**
+
+**Now we need to configure the STM32 pin connected to ADXL345 INT1.**
+
+**For illustration, suppose we connect INT1 to PA1**
+
+**In STM32CubeIDE:**
+
+1. Select PA1.
+2. Configure it as *GPIO_EXTI0*.
+3. Select rising-edge trigger.
+4. Configure an appropriate NVIC priority.
+5. Enable the EXTI interrupt.
+
+**The ADXL345's default interrupt output is active-high, so a rising edge is suitable.**
+
+**What happens inside the STM32 interrupt?**
+
+**When the sensor generates an interrupt, the STM32 calls the HAL callback:**
+
+```c
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+
+{
+
+    if (GPIO_Pin == GPIO_PIN_0)
+
+    {
+
+        // Data-ready event occurred
+
+    }
+
+}
+```
+
+**Here, we are only detecting the event.**
+
+**Important:** **We should not perform a long SPI transfer inside this GPIO interrupt callback.**
+
+**Interrupt handlers should execute quickly. A lengthy SPI operation inside an interrupt can delay other important interrupts and affect system responsiveness.**
+
+**Instead, we can set a flag:**
+
+```c
+volatile uint8_t adxlDataReady = 0;
+
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+
+{
+
+    if (GPIO_Pin == GPIO_PIN_0)
+
+    {
+
+        adxlDataReady = 1;
+
+    }
+
+}
+```
+
+**Then our main loop handles the SPI transaction:**
+
+```c
+while (1)
+
+{
+
+    if (adxlDataReady)
+
+    {
+
+        adxlDataReady = 0;
+
+        ADXL345_ReadXYZ(&x, &y, &z);
+
+    }
+
+}
+```
+
+**\*Now** **to** **understand FIFO**
+
+**Data-Ready interrupts solve one problem, but consider this situation:**
+
+- **ADXL345 produces 400 samples per second.**
+- STM32 is temporarily busy processing another task.
+- The STM32 doesn't read the sensor immediately.
+
+**What happens to the previous samples?**
+
+**Without buffering, we risk losing measurements.**
+
+**The ADXL345 has an internal** **32-sample FIFO (First In, First Out)** **to help solve this problem.**
+
+**FIFO means:**
+
+- First sample entered is the first sample removed.
+- Samples are stored in sequence.
+- The STM32 can retrieve several accumulated samples together.
+
+| Time | Sensor action                   |
+|------|---------------------------------|
+| T1   | Sample 1 stored                 |
+| T2   | Sample 2 stored                 |
+| T3   | Sample 3 stored                 |
+| T4   | Sample 4 stored                 |
+| T5   | STM32 reads accumulated samples |
+
+**This is useful when the processor cannot immediately service every sensor data-ready event.**
+
+## **ADXL345 FIFO operating modes**
+
+The FIFO has three operating modes.
+
+| Mode   | Behavior                                                         | Typical use            |
+|--------|------------------------------------------------------------------|------------------------|
+| Bypass | FIFO disabled                                                    | Simple direct readings |
+| FIFO   | Collects samples until full                                      | Capture a finite block |
+| Stream | Continuously stores newest samples, overwriting oldest when full | Continuous monitoring  |
+
+**For our motor monitoring system,** **Stream mode** **is a useful candidate because we want continuous vibration acquisition**
+
+**The FIFO mode is particularly useful for capturing a finite block of samples.**
+
+**The operating mode is configured using register** *FIFO_CTL (0x38)***.**
+
+**Its important fields are:**
+
+- D7:D6 – FIFO mode
+- D5:D0 – Samples threshold
+
+**The mode values are:**
+
+| D7:D6 | Mode   |
+|-------|--------|
+| *00*  | Bypass |
+| *01*  | FIFO   |
+| *10*  | Stream |
+
+```c
+ADXL345_WriteRegister(0x38, 0x90);
+```
+
+*0x90* = *10010000* in binary:
+
+- D7:D6 = *10* → Stream mode
+- D5:D0 = *010000* → 16 samples
+
+**We can configure the watermark interrupt to notify the STM32 when the FIFO reaches that threshold.**
+
+**The FIFO stores complete XYZ measurement sets, not independent arbitrary bytes. We must read the corresponding data registers in the correct sequence.**
+
+**This is how the flow can be**
+
+**ADXL345 continuously collects samples in Stream FIFO mode.**
+
+1. FIFO reaches a watermark threshold.
+2. ADXL345 generates a watermark interrupt.
+3. STM32 receives the interrupt.
+4. STM32 reads a block of acceleration samples through SPI.
+
+**You can use SPI RX interrupts instead of blocking SPI reception, but you cannot use them as a direct replacement for the ADXL345's Data-Ready signal.**
+
+Let's understand why.
+
+## **1. What does SPI RX interrupt actually do?**
+
+**An SPI RX interrupt tells the STM32:**
+
+**" I have received data through SPI. "**
+
+```c
+HAL_SPI_Receive_IT(&hspi1, rxBuffer, 6);
+```
+
+**This starts an interrupt-driven SPI reception of six bytes.**
+
+**When reception completes, HAL calls:**
+
+```c
+void HAL_SPI_RxCpltCallback(SPI_HandleTypeDef *hspi)
+
+{
+
+    if (hspi->Instance == SPI1)
+
+    {
+
+        // Six bytes received successfully
+
+    }
+
+}
+```
+
+**Notice something important: the STM32 must already have started the SPI reception before this callback can occur.**
+
+## **2. But how does the STM32 know when the ADXL345 has new data?**
+
+**It produces a new XYZ measurement every:**
+
+T = 1/400 = 2.5ms
+
+The sensor doesn't automatically start an SPI transfer whenever it generates a measurement.
+
+**The STM32 is the SPI master. It controls when SPI communication starts by generating the clock.**
+
+**Therefore, something must tell the STM32 when it should start reading.**
+
+**That's what the ADXL345 Data-Ready interrupt does.**
+
+## **GPIO interrupt vs SPI RX interrupt**
+
+| Feature                         | GPIO EXTI interrupt                     | SPI RX interrupt                 |
+|---------------------------------|-----------------------------------------|----------------------------------|
+| Triggered by                    | ADXL345 INT pin                         | Received SPI data                |
+| Purpose                         | Notify new sensor data / FIFO threshold | Notify transfer completion       |
+| Starts SPI communication?       | Our firmware does                       | No, firmware must start it first |
+| Requires sensor INT connection? | Yes                                     | No                               |
+| Useful for our project?         | Yes                                     | Yes                              |
+
+**I'd use:**
+
+- **ADXL345 FIFO watermark interrupt:** tells us when a block of samples is available.
+- **SPI DMA:** transfers the acceleration data into STM32 RAM.
+- **DMA completion callback:** signals that the buffer is ready for processing.
