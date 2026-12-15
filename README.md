@@ -48,7 +48,7 @@ flowchart LR
 | # | Phase | What it delivers | Status |
 |---|---|---|---|
 | 1 | [Foundation and hardware](phases/phase-1-foundation-and-hardware/README.md) | Requirements, BOM, architecture | ✅ Done |
-| 2 | [Sensor interfacing](phases/phase-2-sensor-interfacing/README.md) | ADXL345 (SPI), SCT-013 (ADC+DMA), LM35, OLED drivers | 🟡 In progress |
+| 2 | [Sensor interfacing](phases/phase-2-sensor-interfacing/README.md) | ADXL345 (SPI), SCT-013 (ADC+DMA), LM35, OLED drivers | ✅ Done |
 | 3 | [FreeRTOS and signal processing](phases/phase-3-rtos-and-signal-processing/README.md) | Integrated firmware, feature extraction, UART data stream | ⬜ Not started |
 | 4 | [Dataset and TinyML](phases/phase-4-dataset-and-tinyml/README.md) | Labelled dataset, trained model, on-device inference | ⬜ Not started |
 | 5 | [CAN communication](phases/phase-5-can-communication/README.md) | STM32 ↔ BeagleBone CAN link, message table | 🟡 Theory done |
