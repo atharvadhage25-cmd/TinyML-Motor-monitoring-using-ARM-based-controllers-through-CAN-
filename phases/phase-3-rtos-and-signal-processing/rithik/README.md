@@ -10,6 +10,7 @@ OLED status task and UART streaming of raw data and features to a PC (needed for
 ## Progress log
 | Date | What I did | Link to file or commit |
 |---|---|---|
+| 2026-12-18 | Studied RTOS basics: tasks, states, priorities and preemption, delays, stacks, utilization and rate monotonic. Wrote my notes. | `RTOS_Notes.md` |
 | | | |
 
 ## Results and findings
