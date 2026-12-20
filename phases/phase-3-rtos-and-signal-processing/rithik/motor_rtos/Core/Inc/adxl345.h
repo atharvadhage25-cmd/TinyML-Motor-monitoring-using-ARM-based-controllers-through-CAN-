@@ -36,4 +36,8 @@ HAL_StatusTypeDef ADXL345_SPI_ReadRegisters(uint8_t reg, uint8_t *buffer, uint16
 HAL_StatusTypeDef ADXL345_Init(void);
 HAL_StatusTypeDef ADXL345_ReadXYZ(ADXL345_Data *data);
 
+/* Phase 3 additions (adxl345_fifo.c) */
+HAL_StatusTypeDef ADXL345_ConfigFifoStream(uint8_t watermark);
+uint8_t ADXL345_FifoEntries(void);
+
 #endif
