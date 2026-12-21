@@ -47,8 +47,8 @@ SPI protocol has following four signals:
 
 - **Master Out Slave In**
 
-   This is unidirectional line, through this Master will send data and slave will receive that data. Also called Serial Data In (SDI) according to slave.
+   This is unidirectional line, through this **Master will send data and slave will receive that data**. Also called Serial Data In (SDI) according to slave.
 
 - **Master In Slave Out**
 
-   This is also unidirectional line, through this Master will receive data sent by slave. Also called Serial Data Out (SDO) according to slave.
+   This is also unidirectional line, through this **Master will receive data sent by slave**. Also called Serial Data Out (SDO) according to slave.
