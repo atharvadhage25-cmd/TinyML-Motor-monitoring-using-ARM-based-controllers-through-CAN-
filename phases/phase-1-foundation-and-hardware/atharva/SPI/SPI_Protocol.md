@@ -52,3 +52,39 @@ SPI protocol has following four signals:
 - **Master In Slave Out**
 
    This is also unidirectional line, through this **Master will receive data sent by slave**. Also called Serial Data Out (SDO) according to slave.
+   
+## Clock Polarity & Clock Phase
+
+- Master not only generates clock signal but it also has to decide **Clock Polarity** (CPOL) and **CLock Phase** (CPHA) depending on which slave it is communicating with.
+
+- **Clock Polarity** (CPOL) 
+
+   This bit decides or sets the polarity of clock signal during Idle State.
+
+   **Idle State**:
+   
+   It is the **period** when Chip Select (CS) either transition from **HIGH to LOW** at start of transmission or transition from **LOW to HIGH** at end of transmission.
+   So during this period the clock signal will be LOW or HIGH is decided by CPOL bit.
+
+- **Clock Phase** (CPHA)
+
+   CPHA bit **selects the clock phase**. This bit will decide the sampling and/or shifting of data will happen at the rising edge and/or falling edge of clock tick of clock signal. But this will also depend on CPOL, whether it is set to LOW or HIGH, how? we will see in different modes of SPI.
+   
+If master has to communicate with a specific slave, then master along with clock generation has to **set CPOL & CPHA according to that slave**, beacuse each slave on the SPI bus will communicate to master using specific modes - mode 0, mode 1, mode 2 or mode3, and that **cannot be changed at slave level**.
+
+So depending on selection of CPOL & CPHA there are 4 possible modes in SPI:
+
+- Mode 0
+- Mode 1
+- Mode 2
+- Mode 3
+
+### MODE 0 (CPOL = 0, CPHA = 0)
+
+Since **CPOL bit** will be set to **zero**, means in Idle state clock signal will be **LOW**.
+
+**CPHA bit** will be set to **zero** also, means master and slave both will **sample the data at rising edge** which was shifted by slave and master at falling edge of previous clock tick, and both master and slave will **shift data at falling edge** for eachother to sample at rising edge of next clock tick.
+
+![SPI MODE 0](Reference_image/MODE_0.png)
+
+For MODE 0 refer above image, we will discuss at every clock tick.
