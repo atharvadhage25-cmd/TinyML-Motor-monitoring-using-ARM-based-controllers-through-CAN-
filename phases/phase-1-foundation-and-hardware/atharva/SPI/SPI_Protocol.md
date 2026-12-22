@@ -96,6 +96,16 @@ For MODE 0 refer above image, we will discuss at every clock tick.
    
    3. CPHA bit in this mode is zero, so data will be sampled at rising edge and shifted at falling edge, but after transition of nCS from HIGH to LOW there is no falling edge of clock before, so there will be no data on both MOSI and MISO, but it will be shifted by both master and slave automatically because it is there first bit (MSB).
    
-     So according to the image **Master** has **shifted 1** on MOSI and **Slave** has **shifted 1** on MISO.
+   So according to the image **Master** has shifted **1** on MOSI and **Slave** has shifted **1** on MISO.
    
-   4. Now both MOSI and MISO has some data, according to image, at **rising edge** of **1st clock tick** master will sample data on MISO i.e **1** and slave will sample data on MOSI i.e **1**. On the **falling edge**, master will shift it's next bit on MOSI i.e **0** and slave will shift it's next bit on MISO i.e **0**.
+   4. **First clock tick**
+   
+   Now both MOSI and MISO has some data, according to image, at **rising edge** of **1st clock tick** master will sample data on MISO i.e **1** and slave will sample data on MOSI i.e **1**. On the **falling edge**, master will shift it's next bit on MOSI i.e **0** and slave will shift it's next bit on MISO i.e **0**.
+   
+   5. **Second clock tick**
+   
+   **MOSI** has data **0** and **MISO** has data **0**, at **rising edge** master will sample **0** from MISO and slave will sample **0** from MOSI. At falling edge, master will shift **1** on MOSI and slave will shift **1** on MISO.
+   
+   6. **Third clock tick**
+   
+   **MOSI** has data **1** and **MISO** has data **1**, at **rising edge** master will samples **1** from MISO and slave will sample **1** from MOSI. At **falling edge**, master will shift **0** on MOSI and slave will shift **1** on MISO.
