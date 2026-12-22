@@ -634,10 +634,420 @@ So H had to wait for L here. That waiting is normal. The problem comes when a **
 
 ---
 
+---
+
+## Day 5: Priority Inversion and Deadlock
+
+### 1. Quick idea
+
+On Day 4 I used mutexes to protect shared resources. Mutexes fix race conditions, but they bring two new problems: **priority inversion** and **deadlock**. Both are about tasks waiting on locks in a bad way.
+
+### 2. Priority inversion
+
+Normally a high priority task should never be held up by a low priority one. **Priority inversion** is when that happens anyway.
+
+Simple case (this is fine, not a bug): H needs a mutex that L holds, so H waits until L releases it. H is waiting on L for a short time. This is unavoidable.
+
+The real problem starts with a **third task**. Setup:
+
+- Task H: high priority
+- Task M: medium priority, does not use the mutex at all
+- Task L: low priority
+
+What goes wrong:
+
+1. L is running and takes the mutex.
+2. H becomes Ready, preempts L, and tries to take the mutex. It is held by L, so H **blocks**.
+3. L would now run to finish and release the mutex, but before that M becomes Ready.
+4. M has higher priority than L, so M preempts L. M doesn't need the mutex, so it just runs as long as it wants.
+5. L cannot run while M is running, so the mutex stays locked. H is stuck.
+
+So effectively M (medium) is blocking H (highest). The priorities have been inverted. And the delay for H is **unbounded**, since it depends on how long M runs, and there could be many M-type tasks. That is a disaster for a hard real-time system.
+
+Timeline:
+
+```
+Time ->
+L :  ####(takes mutex)....................(finishes, gives)###
+M :  ......................########################.......
+H :  ......(blocks on mutex)  ----------waiting---------- ####
+```
+
+### 3. Real example: Mars Pathfinder (1997)
+
+The Mars Pathfinder lander kept resetting itself on Mars. The cause was priority inversion:
+
+- a low priority task was using a shared data bus and held its mutex
+- a high priority bus-management task was waiting for that mutex
+- a medium priority task ran for a long time and kept the low one from finishing
+- a watchdog noticed the high priority task didn't run in time and reset the whole system
+
+The fix was to turn on **priority inheritance** for that mutex, and it was done by uploading a patch from Earth. This is the standard story in every RTOS course, so it is worth knowing.
+
+### 4. Priority inheritance
+
+Idea: when a high priority task blocks on a mutex, the kernel temporarily raises the priority of the **mutex holder** to the same as the blocked task.
+
+Same scenario with inheritance:
+
+1. L takes the mutex.
+2. H preempts L, tries to take the mutex, and blocks.
+3. Kernel raises L's priority to H's priority.
+4. M becomes Ready, but L now has a priority higher than M, so M **cannot** preempt L.
+5. L finishes the critical section and gives the mutex.
+6. L goes back to its original priority. H immediately takes the mutex and runs.
+
+Now H only waits for the length of L's critical section, and that is bounded and short.
+
+In FreeRTOS:
+
+- `xSemaphoreCreateMutex()` **has** priority inheritance built in.
+- Binary semaphores (`xSemaphoreCreateBinary()`) do **not**.
+- That is the main reason to use a mutex and not a binary semaphore for protecting resources.
+
+Some small details:
+
+- The boosted priority drops back when the task gives the mutex (if it holds several mutexes, FreeRTOS keeps the boost until it has given all of them).
+- It is a simple implementation. It reduces the problem but does not remove all delays, so I should still keep critical sections short.
+
+### 5. Priority ceiling (just to know)
+
+Another method, found in some RTOSes but not in FreeRTOS's normal mutex. Each mutex has a fixed "ceiling" priority, equal to the highest priority of any task that uses it. Any task that takes the mutex immediately runs at that ceiling priority. This avoids inversion and also prevents some deadlocks, but it needs me to know all users of the mutex in advance.
+
+### 6. Demo code: causing priority inversion
+
+```c
+SemaphoreHandle_t xLock;
+
+void vLowTask(void *p) {            // priority 1
+    for (;;) {
+        xSemaphoreTake(xLock, portMAX_DELAY);
+        busy_work_ms(50);           // long critical section
+        xSemaphoreGive(xLock);
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+}
+
+void vMedTask(void *p) {            // priority 2
+    for (;;) {
+        busy_work_ms(100);          // CPU hog, never touches the lock
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+}
+
+void vHighTask(void *p) {           // priority 3
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+        xSemaphoreTake(xLock, portMAX_DELAY);
+        do_urgent_work();
+        xSemaphoreGive(xLock);
+    }
+}
+
+// Try both and compare how long H waits:
+// xLock = xSemaphoreCreateBinary();   // no inheritance (H can be delayed by M)
+// xSemaphoreGive(xLock);              // binary starts empty, so give once first
+// xLock = xSemaphoreCreateMutex();    // inheritance on
+```
+
+### 7. How to reduce the chance of inversion
+
+- Use a **mutex** (with inheritance), not a binary semaphore, for locking
+- Keep critical sections as **short** as possible
+- Don't share resources between tasks of very different priorities if it can be avoided
+- Use a **gatekeeper task**: one task owns the resource (UART, display, I2C bus) and others send requests to it through a queue. No lock is needed at all
+- For very tiny sections (a few instructions), `taskENTER_CRITICAL()` can be enough
+
+### 8. Deadlock
+
+**Deadlock** is when two or more tasks wait for each other forever, so none of them can ever continue.
+
+Classic example with two mutexes:
+
+```c
+// Task A
+xSemaphoreTake(xMutex1, portMAX_DELAY);
+vTaskDelay(10);                           // small delay makes it more likely
+xSemaphoreTake(xMutex2, portMAX_DELAY);   // waits for B to release mutex 2
+...
+
+// Task B
+xSemaphoreTake(xMutex2, portMAX_DELAY);
+vTaskDelay(10);
+xSemaphoreTake(xMutex1, portMAX_DELAY);   // waits for A to release mutex 1
+...
+```
+
+What happens:
+
+- A holds mutex 1 and waits for mutex 2
+- B holds mutex 2 and waits for mutex 1
+- Nobody will ever give up what they hold, so both are Blocked forever
+
+Even more annoying, it may work fine 999 times and deadlock the 1000th time, because it depends on exact timing. Those bugs are hard to reproduce.
+
+### 9. The four conditions for deadlock
+
+Deadlock can only happen if **all four** are true at the same time (Coffman conditions):
+
+1. **Mutual exclusion**: a resource can be used by only one task at a time
+2. **Hold and wait**: a task holds one resource while waiting for another
+3. **No preemption**: a resource can't be forcibly taken away from the task that holds it
+4. **Circular wait**: Task A waits for B, B waits for A (or a longer loop A -> B -> C -> A)
+
+If I break any one of the four, deadlock is impossible.
+
+### 10. How to prevent deadlock
+
+- **Fixed lock order** (the best and most common fix): everybody takes the mutexes in the **same order**, for example always mutex 1 first and then mutex 2. This breaks circular wait.
+- **Timeouts**: use `xSemaphoreTake(m, pdMS_TO_TICKS(100))` and not `portMAX_DELAY`. If it fails, release whatever I already hold, wait a bit, and try again. This breaks hold-and-wait.
+- **Take everything or nothing**: if I need two resources, get both, and if the second fails, give back the first.
+- **Avoid nested locks**: if possible, never take a second lock while holding the first.
+- **Gatekeeper task / queues**: no shared lock means no deadlock.
+- Use **one** lock for a group of related data, instead of many small locks.
+
+Fixed version of the earlier code:
+
+```c
+// Both Task A and Task B now do:
+xSemaphoreTake(xMutex1, portMAX_DELAY);   // always 1 first
+xSemaphoreTake(xMutex2, portMAX_DELAY);   // then 2
+...
+xSemaphoreGive(xMutex2);
+xSemaphoreGive(xMutex1);
+```
+
+### 11. Deadlock vs starvation vs priority inversion
+
+- **Deadlock**: tasks block each other, nothing moves, and it is permanent.
+- **Starvation**: a task is Ready but never gets the CPU because higher priority tasks keep running (for example a high priority task with no delay).
+- **Priority inversion**: a high priority task waits for a low one, which is held back by a medium one. It ends eventually, but too late.
+- **Livelock**: tasks keep running and keep retrying but make no progress (for example both keep releasing and retaking locks in sync). Random back-off time helps.
+
+### 12. How to spot these bugs
+
+- The system freezes but the Idle task still runs: probably some tasks are in the Blocked state forever. Check in the debugger which tasks are blocked and on which object.
+- Use timeouts and **log an error** when they trigger, so a deadlock turns into a visible message and not a silent freeze.
+- A watchdog timer helps detect that the system stopped making progress.
+- Tools like FreeRTOS+Trace or Percepio Tracealyzer show task timelines, so I can see inversion directly.
+
+### Day 5 summary
+
+- Priority inversion: H waits on a lock held by L, and M keeps L from running
+- Fix: priority inheritance, which FreeRTOS **mutexes** have and binary semaphores don't
+- Mars Pathfinder is the classic real example
+- Deadlock needs 4 conditions: mutual exclusion, hold and wait, no preemption, circular wait
+- Prevention: same lock order, timeouts, fewer nested locks, gatekeeper task
+- Keep critical sections short
+
+---
+
+## Day 6: Interrupts, Task Notifications, Software Timers and Event Groups
+
+### 1. Interrupts and an RTOS
+
+An interrupt service routine (ISR) runs when hardware needs attention (a button, a UART byte, a timer). An ISR runs **above** all tasks. Even the lowest priority interrupt will preempt the highest priority task. So the usual RTOS design is:
+
+> ISR does the bare minimum, and a task does the real work.
+
+Rules for ISRs:
+
+- Keep them **very short**
+- Never block or call delay inside an ISR
+- Use only API functions ending in **FromISR**
+- No long loops, no `printf`, no big calculations
+
+### 2. Interrupt priority on Cortex-M
+
+This one confuses a lot of people (me too).
+
+- On ARM Cortex-M a **lower number means higher priority**. Priority 0 is the highest.
+- FreeRTOS has a setting `configMAX_SYSCALL_INTERRUPT_PRIORITY`. Interrupts at that priority number **or numerically higher** (so logically lower priority) can safely call `FromISR` functions.
+- Interrupts with a **numerically lower** value (more urgent than that limit) are never blocked by the kernel, but they must **not call any FreeRTOS API at all**.
+- `configKERNEL_INTERRUPT_PRIORITY` is the priority of SysTick and PendSV, and it is set to the lowest priority.
+- Wrong priority on an ISR that uses a FreeRTOS call is one of the most common reasons for random hard faults and asserts.
+
+Also, NVIC priority is held in the upper bits of the register, because many chips only implement 3 or 4 bits. That's why the config values are usually written like `( 5 << (8 - __NVIC_PRIO_BITS) )`.
+
+### 3. Deferred interrupt processing
+
+The pattern:
+
+1. Interrupt fires.
+2. The ISR does the tiny urgent part (clear the flag, read the register) and **signals a task**.
+3. The task wakes up (it was Blocked waiting for the signal) and does the long work.
+4. Because the task has a high priority, it runs right after the ISR exits.
+
+```c
+SemaphoreHandle_t xButtonSem;
+
+void EXTI_IRQHandler(void)
+{
+    BaseType_t woken = pdFALSE;
+    clear_interrupt_flag();
+    xSemaphoreGiveFromISR(xButtonSem, &woken);
+    portYIELD_FROM_ISR(woken);
+}
+
+void vButtonTask(void *p) {
+    for (;;) {
+        xSemaphoreTake(xButtonSem, portMAX_DELAY);
+        debounce_and_handle_button();
+    }
+}
+```
+
+`portYIELD_FROM_ISR(woken)` makes the context switch happen right when the ISR returns, only if a higher priority task was woken. Without it, the task would only run on the next tick, which adds delay.
+
+### 4. Task notifications
+
+Every task has a built-in 32-bit **notification value** and a pending flag. Another task or an ISR can send a notification directly to a task, with **no semaphore or queue object** needed. It is faster and uses less RAM than a binary semaphore.
+
+Simple (semaphore-like) usage:
+
+```c
+TaskHandle_t xHandlerTask;
+
+void vHandlerTask(void *p) {
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);   // block until notified
+        process_data();
+    }
+}
+
+void UART_IRQHandler(void)
+{
+    BaseType_t woken = pdFALSE;
+    vTaskNotifyGiveFromISR(xHandlerTask, &woken);
+    portYIELD_FROM_ISR(woken);
+}
+
+// create the task and save its handle
+xTaskCreate(vHandlerTask, "Handler", 128, NULL, 3, &xHandlerTask);
+```
+
+Notes:
+
+- `ulTaskNotifyTake(pdTRUE, ...)` clears the count to zero on exit (works like a binary semaphore). With `pdFALSE` it decrements the count by one (works like a counting semaphore).
+- The handle is needed, so the sender must know which task it is notifying.
+- Limits: only **one** task can receive (the one the notification belongs to), and a sender can't wait if the receiver isn't ready. For many receivers or to send to an ISR, a semaphore or queue is the right tool.
+- Needs `configUSE_TASK_NOTIFICATIONS = 1` (the default in recent versions).
+
+### 5. Software timers
+
+A software timer runs a **callback function** after a set time, without needing a hardware timer for each one and without a dedicated task for each job.
+
+Two kinds:
+
+- **One-shot**: runs the callback once, then stops (for example turn off a backlight 5 s after the last button press)
+- **Auto-reload**: runs the callback again and again every period (for example blink an LED, or poll something every 100 ms)
+
+```c
+TimerHandle_t xBlinkTimer;
+
+void vBlinkCallback(TimerHandle_t xTimer)
+{
+    toggle_led();
+}
+
+xBlinkTimer = xTimerCreate(
+    "Blink",                    // name (debug only)
+    pdMS_TO_TICKS(500),         // period in ticks
+    pdTRUE,                     // pdTRUE = auto-reload, pdFALSE = one-shot
+    NULL,                       // timer ID (can store any pointer)
+    vBlinkCallback              // callback
+);
+
+xTimerStart(xBlinkTimer, 0);    // second argument is the block time
+```
+
+Other useful functions: `xTimerStop`, `xTimerReset` (restarts the countdown), `xTimerChangePeriod`, and `xTimerStartFromISR` for use in an interrupt.
+
+### 6. How software timers work internally
+
+- FreeRTOS creates one special task: the **timer service task** (also called the daemon task).
+- All timer callbacks run **inside that task**. They are not interrupts.
+- `xTimerStart` and similar calls don't act directly. They send a **command** through a queue to the timer task.
+- Config values: `configUSE_TIMERS = 1`, `configTIMER_TASK_PRIORITY`, `configTIMER_QUEUE_LENGTH`, `configTIMER_TASK_STACK_DEPTH`.
+
+Because callbacks run in the timer task:
+
+- A callback must **never block** (no `vTaskDelay`, no waiting on a queue with a long timeout). If it blocks, all other timers are delayed too.
+- Keep the callback short.
+- The accuracy depends on the timer task priority. If it is low, a callback can run late when other tasks are busy. So give the timer task a reasonably high priority.
+
+### 7. Software timer vs a task with vTaskDelay
+
+- A task with `vTaskDelay` uses its own stack (more RAM) but can do blocking things inside.
+- A software timer uses no stack of its own, but its callback must be short and non-blocking.
+- For a small periodic action (toggle LED, timeout) use a timer. For longer logic use a task.
+
+### 8. Event groups
+
+An event group is a set of **bits** (flags), and each bit stands for one event. A task can wait for **one bit, any of several bits, or all of several bits**. A semaphore can't do this, since it only waits for one thing.
+
+```c
+#define WIFI_READY_BIT    (1 << 0)
+#define SENSOR_READY_BIT  (1 << 1)
+#define CONFIG_LOADED_BIT (1 << 2)
+
+EventGroupHandle_t xEvents;
+xEvents = xEventGroupCreate();
+
+// other tasks set bits when their part is done
+xEventGroupSetBits(xEvents, WIFI_READY_BIT);
+
+// one task waits until all three are set
+EventBits_t bits = xEventGroupWaitBits(
+    xEvents,
+    WIFI_READY_BIT | SENSOR_READY_BIT | CONFIG_LOADED_BIT,
+    pdTRUE,           // clear these bits on exit
+    pdTRUE,           // wait for ALL bits (pdFALSE = any one bit)
+    portMAX_DELAY
+);
+```
+
+Points:
+
+- Usable bits: 24 when ticks are 32-bit (`configUSE_16_BIT_TICKS = 0`), and 8 when they are 16-bit.
+- `xEventGroupSetBitsFromISR` exists for ISRs, but it is done through the timer task, so it is not instant.
+- Good for startup sequences, where the main task must wait until Wi-Fi, sensors and config are all ready.
+
+### 9. Which tool to use
+
+- Pass **data** from one task to another: queue
+- Tell a task "an event happened", one receiver, fast: task notification
+- Signal with several tasks or if a handle is not available: binary or counting semaphore
+- Protect a shared resource: mutex
+- Wait for several conditions together: event group
+- Run something after a delay or repeatedly without a task: software timer
+
+### 10. Common mistakes
+
+- Calling a normal API (like `xQueueSend`) inside an ISR instead of the `FromISR` version
+- Forgetting `portYIELD_FROM_ISR`, so the woken task is late
+- ISR priority set higher (numerically lower) than `configMAX_SYSCALL_INTERRUPT_PRIORITY` while it calls FreeRTOS functions
+- Long processing inside the ISR
+- Blocking or delaying inside a timer callback
+- Setting the timer task stack or queue too small, so timer commands are dropped
+- Forgetting to start a timer after creating it (`xTimerCreate` does not start it)
+
+### Day 6 summary
+
+- ISR = short; real work goes to a task (deferred interrupt processing)
+- Use `FromISR` APIs and `portYIELD_FROM_ISR`
+- Cortex-M: lower number = higher priority, mind `configMAX_SYSCALL_INTERRUPT_PRIORITY`
+- Task notifications are a faster, lighter alternative to a binary or counting semaphore
+- Software timers run callbacks in the timer service task, so no blocking
+- Event groups let a task wait for several events at once
+
+---
+
 ## Doubts / To revise
 
 - What exactly happens if two tasks of the same priority and one of them blocks in the middle of its time slice?
 - Look at the actual PendSV assembly code in the FreeRTOS port file
-- Try the producer-consumer example and the mutex example on a real board or in the FreeRTOS simulator
+- Try the producer-consumer, mutex, and priority inversion examples on a real board or in the FreeRTOS simulator
 - Why does a queue copy data instead of using a reference, and when is that a problem?
-- Next topics: priority inversion, deadlock, interrupts and timers
+- Check what FreeRTOS does when a task holding two mutexes is boosted
+- Next topics: memory management (heap_1 to heap_5), stack overflow detection, Rate Monotonic Scheduling, mini project
