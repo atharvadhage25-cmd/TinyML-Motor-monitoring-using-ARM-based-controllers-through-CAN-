@@ -109,3 +109,6 @@ For MODE 0 refer above image, we will discuss at every clock tick.
    6. **Third clock tick**
    
    **MOSI** has data **1** and **MISO** has data **1**, at **rising edge** master will samples **1** from MISO and slave will sample **1** from MOSI. At **falling edge**, master will shift **0** on MOSI and slave will shift **1** on MISO.
+   
+   7. **Forth clock tick**
+   **MOSI** has data **0** and MISO has data **1**. At rising edge master will sample 1 from MISO and slave will sample 0 from MOSI. At falling edge, master shifts 0 on MOSI and slave shifts 1 on MISO.
