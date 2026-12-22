@@ -98,4 +98,4 @@ For MODE 0 refer above image, we will discuss at every clock tick.
    
    So according to the image **Master** has **shifted 1** on MOSI and **Slave** has **shifted 1** on MISO.
    
-   4. Now both MOSI and MISO has some data, according to image, at rising edge of 1st clock tick master will sample data on MISO i.e 1 and slave will sample data on MOSI i.e 1. On the falling edge, master will shift it's next bit on MOSI i.e 0 and slave will shift it's next bit on MISO i.e 0.
+   4. Now both MOSI and MISO has some data, according to image, at **rising edge** of **1st clock tick** master will sample data on MISO i.e **1** and slave will sample data on MOSI i.e **1**. On the **falling edge**, master will shift it's next bit on MOSI i.e **0** and slave will shift it's next bit on MISO i.e **0**.
