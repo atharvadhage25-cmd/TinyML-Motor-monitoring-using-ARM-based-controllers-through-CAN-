@@ -88,3 +88,13 @@ Since **CPOL bit** will be set to **zero**, means in Idle state clock signal wil
 ![SPI MODE 0](Reference_image/MODE_0.png)
 
 For MODE 0 refer above image, we will discuss at every clock tick.
+
+   1. **nCS** is intially HIGH it has transitioned to LOW, this is **Idle State**.
+   CPOL bit is zero in this mode the clock signal during this period will be **LOW**.
+   
+   2. In above image **Master** has to send **0xA5 (1010 0101)** and **Slave** has to send **0xBA (1011 1010)**.
+   
+   3. CPHA bit in this mode is zero, so data will be sampled at rising edge and shifted at falling edge, but after transition of nCS from HIGH to LOW, there is no falling edge of clock before so there will be no data on both MOSI and MISO, but it will be shifted by both master and slave automatically because it is there first bit (MSB).
+   
+   So according to the image Master has shifted 1 on MOSI and Slave has shifted 1 on MISO.
+   
