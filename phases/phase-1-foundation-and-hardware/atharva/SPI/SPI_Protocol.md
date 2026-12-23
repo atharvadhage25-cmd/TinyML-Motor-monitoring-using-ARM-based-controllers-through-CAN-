@@ -112,4 +112,20 @@ For MODE 0 refer above image, we will discuss at every clock tick.
    
    7. **Forth clock tick**
    
-   **MOSI** has data **0** and MISO has data **1**. At **rising edge** master will sample **1** from MISO and slave will sample **0** from MOSI. At **falling edge**, master shifts **0** on MOSI and slave shifts **1** on MISO.
+   **MOSI** has data **0** and MISO has data **1**. At **rising edge**, master will sample **1** from MISO and slave will sample **0** from MOSI. At **falling edge**, master shifts **0** on MOSI and slave shifts **1** on MISO.
+   
+   8. **Fifth clock tick**
+   
+   **MOSI** has data **0** and MISO has data **1**. At **rising edge**, master will sample **1** from MISO and slave will sample **0** from MOSI. At **falling edge**, master shifts **1** on MOSI and slave shifts **0** on MISO.
+   
+   9. **Sixth clock tick**
+   
+   **MOSI** has data **1** and MISO has data **0**. At **rising edge**, master will sample **0** from MISO and slave will sample **1** from MOSI. At **falling edge**, master shifts **0** on MOSI and slave shifts **1** on MISO.
+   
+   10. **Seventh clcok tick**
+   
+    **MOSI** has data **0** and MISO has data **1**. At **rising edge**, master will sample **1** from MISO and slave will sample **0** from MOSI. At **falling edge**, master shifts **1** on MOSI and slave shifts **0** on MISO.
+    
+    11. **Eight clock tick**
+    
+    **MOSI** has data **1** and MISO has data **0**. At **rising edge**, master will sample **0** from MISO and slave will sample **1** from MOSI. Now both Master and Slave have **completed their data transmission to each other**, Master will **receive 0xBA** (1011 1010) and Slave will **receive 0xA5** (1010 0101). So at falling edge no data will be shifted on both MOSI and MISO and clock signal (*SCLK*) returns to idle **LOW**
