@@ -129,3 +129,17 @@ For MODE 0 refer above image, we will discuss at every clock tick.
    11. **Eight clock tick**
     
    **MOSI** has data **1** and MISO has data **0**. At **rising edge**, master will sample **0** from MISO and slave will sample **1** from MOSI. Now both Master and Slave have **completed their data transmission to each other**, Master will **receive 0xBA** (1011 1010) and Slave will **receive 0xA5** (1010 0101). So at falling edge no data will be shifted on both MOSI and MISO and clock signal (*SCLK*) returns to idle **LOW**
+   
+   12. nCS returns to **HIGH**, slave deselected. After this slave will receive 0xA5 and master will receive 0xBA.
+   
+### MODE 1 (CPOL = 0, CPHA = 1)
+
+**CPOL bit** in this mode will be **zero**, so for Idle state the clock signal will be **LOW**.
+
+**CPHA bit** is one, so according to CPHA bit in mode 1, data will be **shifted on rising edge** by both Master and Slave on MOSI and MISO, and that data will be **sampled on falling edge** by both from MISO and MOSI respectively at **each clock tick*.
+
+This means that shifting and sampling will be happening on a clock tick itself.
+
+For MODE 0 we have seen CPHA bit was zero which meant the shifting by both Master and Slave was been done on falling edge of a clock tick on MOSI and MISO and sampling was done on rising edge of next clock tick by both Master and Slave from MISO and MOSI.
+
+![SPI MODE 1](Reference_image/MODE_1.png)
