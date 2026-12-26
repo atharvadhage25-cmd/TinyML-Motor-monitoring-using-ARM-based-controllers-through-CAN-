@@ -1,39 +1,33 @@
+
 #ifndef ADXL345_H
 #define ADXL345_H
 
-#include "stm32f4xx_hal.h"
+#include "main.h"
 
-#define ADXL345_CS_PORT           GPIOB
-#define ADXL345_CS_PIN            GPIO_PIN_0
+/* ADXL345 register addresses */
+#define ADXL345_DEVID        0x00
+#define ADXL345_POWER_CTL    0x2D
+#define ADXL345_DATA_FORMAT  0x31
+#define ADXL345_BW_RATE      0x2C
+#define ADXL345_DATAX0       0x32
+#define ADXL345_FIFO_CTL     0x38
+#define ADXL345_FIFO_STATUS  0x39
+/* Chip select pin */
+#define ADXL345_CS_PORT GPIOB
+#define ADXL345_CS_PIN  GPIO_PIN_0
 
-#define ADXL345_SPI_TIMEOUT       100
 
-#define ADXL345_BW_RATE_VALUE     0x0C
-#define ADXL345_DATA_FORMAT_VALUE 0x09
-#define ADXL345_POWER_CTL_VALUE   0x08
+uint8_t ADXL345_Init(void);
+void ADXL345_WriteRegister(uint8_t reg, uint8_t value);
+uint8_t ADXL345_ReadRegister(uint8_t reg);
+void ADXL345_ReadXYZ(float *x, float *y, float *z);
+void ADXL345_CollectData(void);
+void ADXL345_ReadRaw(int16_t *x, int16_t *y, int16_t *z);
+uint8_t ADXL345_GetFifoEntries(void);
+uint8_t ADXL345_ReadFifo(int16_t samples[][3], uint8_t max_samples);
 
-#define ADXL345_REG_DEVID         0x00
-#define ADXL345_REG_BW_RATE       0x2C
-#define ADXL345_REG_POWER_CTL     0x2D
-#define ADXL345_REG_DATA_FORMAT   0x31
-#define ADXL345_REG_DATAX0        0x32
-
-#define ADXL345_DEVICE_ID         0xE5
-
-#define ADXL345_READ_BIT          0x80
-#define ADXL345_MULTI_BIT         0x40
-
-typedef struct
-{
-    int16_t x;
-    int16_t y;
-    int16_t z;
-} ADXL345_Data;
-
-HAL_StatusTypeDef ADXL345_SPI_WriteRegister(uint8_t reg, uint8_t value);
-HAL_StatusTypeDef ADXL345_SPI_ReadRegisters(uint8_t reg, uint8_t *buffer, uint16_t length);
-
-HAL_StatusTypeDef ADXL345_Init(void);
-HAL_StatusTypeDef ADXL345_ReadXYZ(ADXL345_Data *data);
+float ADXL345_GetX(void);
+float ADXL345_GetY(void);
+float ADXL345_GetZ(void);
 
 #endif

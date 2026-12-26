@@ -1043,11 +1043,578 @@ Points:
 
 ---
 
+---
+
+## Day 7: Memory Management, Stack Overflow and Debugging
+
+### 1. Why not just use malloc and free
+
+On a PC, `malloc` is fine. On a small MCU running an RTOS it causes trouble:
+
+- **Not deterministic**: the time `malloc` takes depends on how fragmented the memory is. That breaks real-time guarantees.
+- **Fragmentation**: after many allocate and free cycles, memory is full of small holes. A big request can fail even if the total free memory is enough.
+- **Not thread safe** in many standard libraries.
+- It adds to code size, and on a chip with 20 to 64 KB of RAM, every byte counts.
+
+So FreeRTOS comes with its own memory allocators (heap schemes), and I choose one by including one file in the build.
+
+### 2. What needs memory in FreeRTOS
+
+When I call `xTaskCreate`, `xQueueCreate`, `xSemaphoreCreateMutex`, `xTimerCreate` and so on, the kernel allocates RAM for them from the **FreeRTOS heap**:
+
+- Task: the TCB + the task's stack
+- Queue: the queue structure + the storage (length x item size)
+- Semaphore, mutex, timer, event group: a small control structure
+
+The total size of this heap is set by `configTOTAL_HEAP_SIZE` in FreeRTOSConfig.h. It is just a big array in RAM.
+
+### 3. The five heap schemes
+
+They are in the folder `portable/MemMang/`:
+
+- **heap_1**: only allocates, **never frees**. Very simple and deterministic. Good if all tasks and queues are created at startup and never deleted. Can't use `vTaskDelete` to get memory back.
+- **heap_2**: allows free, uses best-fit, but does **not merge** neighbouring free blocks, so it fragments over time. It is old, and heap_4 is recommended instead.
+- **heap_3**: just wraps the compiler's normal `malloc` and `free`, and makes them thread safe by suspending the scheduler. Heap size comes from the linker settings, not from `configTOTAL_HEAP_SIZE`. Not deterministic.
+- **heap_4**: uses first-fit and **merges adjacent free blocks** (coalescing). This reduces fragmentation. It is the most commonly used one.
+- **heap_5**: same as heap_4, but the heap can be made from **several separate memory regions** (for example internal SRAM + external RAM). I must call `vPortDefineHeapRegions()` before creating any task or queue.
+
+Which to pick:
+
+- Everything created once at startup: heap_1 (simple) or heap_4
+- Tasks or queues created and deleted at run time: heap_4
+- Memory in more than one block: heap_5
+- When in doubt: **heap_4**
+
+### 4. Static allocation (no heap at all)
+
+Instead of the kernel taking memory from the heap, I supply the memory myself, as global or static arrays. Then there is no `malloc` failure at runtime, and the memory use is visible at link time. This is preferred in safety-critical code.
+
+Enable `configSUPPORT_STATIC_ALLOCATION = 1`.
+
+```c
+static StaticTask_t xBlinkTCB;
+static StackType_t  xBlinkStack[128];
+
+TaskHandle_t h = xTaskCreateStatic(
+    vBlinkTask,       // function
+    "Blink",          // name
+    128,              // stack size in words
+    NULL,             // parameter
+    1,                // priority
+    xBlinkStack,      // my stack array
+    &xBlinkTCB        // my TCB storage
+);
+```
+
+There are matching `xQueueCreateStatic`, `xSemaphoreCreateMutexStatic` and so on. With static allocation on, I also have to provide the memory for the Idle task (and the timer task) by writing the functions `vApplicationGetIdleTaskMemory()` and `vApplicationGetTimerTaskMemory()`.
+
+Both can be enabled at the same time (`configSUPPORT_DYNAMIC_ALLOCATION` and `configSUPPORT_STATIC_ALLOCATION`).
+
+### 5. Checking heap usage
+
+```c
+size_t freeNow = xPortGetFreeHeapSize();
+size_t lowest  = xPortGetMinimumEverFreeHeapSize();
+```
+
+- `xPortGetFreeHeapSize()`: free bytes right now
+- `xPortGetMinimumEverFreeHeapSize()`: the **lowest** the free heap has ever been, so it shows the worst case. This is the number to use when tuning `configTOTAL_HEAP_SIZE`.
+- These don't work with heap_3.
+
+If an allocation fails, `pvPortMalloc` returns NULL and `xTaskCreate` returns an error (`errCOULD_NOT_ALLOCATE_REQUIRED_MEMORY`). I can also set `configUSE_MALLOC_FAILED_HOOK = 1` and write:
+
+```c
+void vApplicationMallocFailedHook(void)
+{
+    // log it, then stop or reset
+    for (;;);
+}
+```
+
+Tip: always check the return value of create functions. A failed `xTaskCreate` that I ignore is a very annoying bug, because the task just never runs.
+
+### 6. Memory layout of the whole program
+
+- **Flash**: code (`.text`) and constant data
+- **RAM**: `.data` (initialised globals), `.bss` (zero-initialised globals), the **FreeRTOS heap** (task stacks and TCBs and queues live here when created dynamically), and the **main stack**
+
+On Cortex-M there are two stack pointers:
+
+- **MSP** (main stack pointer): used by startup code and by all **interrupts**. Its size is set in the linker script or startup file, it is not part of the FreeRTOS heap.
+- **PSP** (process stack pointer): used by **tasks**. Each task has its own area for it.
+
+So an ISR doesn't use the task's stack. That is why ISRs don't have to be counted in each task's stack size, but the main stack must be large enough for the deepest interrupt nesting.
+
+### 7. Task stacks
+
+What lives on a task's stack:
+
+- local variables
+- function arguments and return addresses
+- the saved registers during a context switch
+
+What makes a stack grow:
+
+- big local arrays (for example `char buf[512]` inside a task)
+- deep function call chains and recursion
+- `printf` and `sprintf`, especially with floating point (they use a lot of stack)
+- interrupts: on some ports the interrupt frame is pushed on the current task's stack too (not on Cortex-M with PSP/MSP as above)
+
+Rules:
+
+- Big buffers: make them `static` or global, not local
+- Avoid recursion in tasks
+- Stack size in `xTaskCreate` is in **words**, not bytes
+
+### 8. Stack overflow
+
+If a task uses more stack than it was given, it writes into whatever is next to it in memory (another task's stack or the heap). Symptoms:
+
+- random crashes and **hard faults**
+- variables that change values by themselves
+- a task that behaves strangely only sometimes
+- the system works until a certain function is called
+
+A stack overflow is the most common reason for a mysterious RTOS crash, so check it first.
+
+### 9. Detecting stack overflow
+
+Set `configCHECK_FOR_STACK_OVERFLOW` in FreeRTOSConfig.h:
+
+- **Method 1**: at each context switch, the kernel checks if the saved stack pointer is outside the task's stack area. Fast, but it can miss an overflow that happened and came back inside the valid range between two switches.
+- **Method 2**: when a task is created, its stack is filled with a known pattern. At each context switch the kernel checks whether the last bytes at the end of the stack are still the pattern. Slower but catches more cases.
+
+Then write the hook function the kernel calls when it detects overflow:
+
+```c
+void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName)
+{
+    // pcTaskName tells which task overflowed
+    // log it, then stop so the debugger can catch it
+    for (;;);
+}
+```
+
+Limits: the check happens only at a context switch, so the damage may already be done. These are **debug tools**. They are not a promise that the system is safe. Some chips also have an MPU which can catch it in hardware.
+
+### 10. High water mark: sizing stacks properly
+
+```c
+UBaseType_t spare = uxTaskGetStackHighWaterMark(NULL);   // NULL = this task
+```
+
+It returns the **smallest amount of free stack (in words)** the task has ever had since it started. If it returns 10, the task came within 10 words of overflowing.
+
+Process for sizing:
+
+1. Start with a generous size (like 256 or 512 words)
+2. Run the system and force the worst case (all features, every code path, errors)
+3. Read the high water mark for every task
+4. Reduce the stack to what was really used + **20 to 30 percent safety margin**
+
+Example: a health-monitor task that prints the numbers:
+
+```c
+void vHealthTask(void *p) {
+    for (;;) {
+        printf("Sensor stack free: %lu words\n",
+               (unsigned long)uxTaskGetStackHighWaterMark(xSensorHandle));
+        printf("Heap free: %u, lowest ever: %u\n",
+               (unsigned)xPortGetFreeHeapSize(),
+               (unsigned)xPortGetMinimumEverFreeHeapSize());
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
+}
+```
+
+(The handle `xSensorHandle` comes from the last argument of `xTaskCreate`.)
+
+### 11. Other debugging tools
+
+- **`configASSERT(x)`**: if `x` is false, it stops. Turn it on during development, because FreeRTOS uses it to catch mistakes like calling a non-ISR function in an interrupt.
+- **`vTaskList(buffer)`**: prints a table with each task's name, state, priority, stack high water mark, and number. Needs `configUSE_TRACE_FACILITY` and `configUSE_STATS_FORMATTING_FUNCTIONS`.
+- **`vTaskGetRunTimeStats(buffer)`**: shows how much CPU time each task used. Needs a free-running hardware timer faster than the tick.
+- **Debugger** with RTOS awareness (in STM32CubeIDE, Keil, IAR): shows all tasks and which object each blocked task is waiting on.
+- **Trace tools** (Percepio Tracealyzer, SEGGER SystemView): show a timeline of every task switch and interrupt. Best way to see priority inversion or timing problems.
+- **GPIO toggling**: set a pin high when a task starts and low when it ends, and look at it on a logic analyzer or oscilloscope. Simple and very accurate.
+
+### 12. Debug checklist when something crashes
+
+1. Is any `xTaskCreate` or `xQueueCreate` returning NULL or an error?
+2. Check each task's stack high water mark. Is any close to 0?
+3. Is the heap almost used up (`xPortGetMinimumEverFreeHeapSize`)?
+4. Is any ISR calling a non-`FromISR` function, or has too urgent an interrupt priority?
+5. Are all tasks stuck in Blocked? Look for deadlock (Day 5).
+6. Is `configASSERT` triggering?
+
+### Day 7 summary
+
+- Don't use plain malloc in an RTOS: it is non-deterministic and fragments
+- heap_1 no free, heap_2 old, heap_3 wraps malloc, **heap_4** the usual choice, heap_5 for multiple RAM regions
+- Static allocation gives full control and no runtime allocation failures
+- Tasks use PSP, ISRs use MSP on Cortex-M
+- Stack overflow is the top cause of strange crashes. Use overflow check mode 2 and the **high water mark**
+- Keep a 20 to 30 percent margin on stack sizes
+- Always check return values of create functions
+
+---
+
+## Day 8: Rate Monotonic Scheduling and a Mini Project
+
+### 1. Periodic tasks and how to describe them
+
+Many embedded jobs repeat at fixed intervals (read a sensor every 10 ms, send a status every 100 ms). A periodic task has three important numbers:
+
+- **T**: period (time between two starts)
+- **C**: computation time, the worst case time it needs to run, called **WCET** (worst-case execution time)
+- **D**: deadline: the time by which it must finish after it starts. Usually **D = T**, so it must finish before the next period begins.
+
+**CPU utilization** of one task = C / T. Example: C = 2 ms, T = 10 ms gives 0.2 (20 percent). Total utilization is the sum over all tasks.
+
+Obviously if the total is above 1 (100 percent), the CPU can't handle it, whatever the scheduler is.
+
+### 2. Rate Monotonic Scheduling (RMS)
+
+The rule is very simple:
+
+> The task with the **shorter period** gets the **higher priority**.
+
+- Priorities are fixed (static) and never change, which is exactly what FreeRTOS does.
+- "Rate" is just 1/period, so higher rate = higher priority.
+- RMS is **optimal** among fixed priority schemes: if any fixed priority assignment can meet all deadlines for a set of periodic independent tasks, RMS can too.
+
+Assumptions: tasks are periodic and independent (no shared locks or waiting on each other), D = T, and context switch time is ignored. In real systems these are only approximately true, so keep a margin.
+
+### 3. The utilization bound test
+
+For n tasks, RMS can guarantee that all deadlines are met if:
+
+> U = C1/T1 + C2/T2 + ... + Cn/Tn  <=  n x (2^(1/n) - 1)
+
+Values of the bound:
+
+- n = 1: 1.000
+- n = 2: 0.828
+- n = 3: 0.780
+- n = 4: 0.757
+- n very large: about 0.693 (this is ln 2)
+
+So with lots of tasks, I can safely use around 69 percent of the CPU.
+
+Important: this test is **sufficient but not necessary**. If U is under the bound, it is definitely schedulable. If U is over the bound, it **might** still work, but needs a more exact check (response time analysis, or drawing the timeline).
+
+### 4. Example 1: passes the test
+
+Three tasks:
+
+- T1: C = 1 ms, T = 4 ms, U = 0.250
+- T2: C = 2 ms, T = 6 ms, U = 0.333
+- T3: C = 1 ms, T = 12 ms, U = 0.083
+
+Total U = 0.667. Bound for n = 3 is 0.780. 0.667 < 0.780, so it is schedulable.
+
+Priorities by RMS: T1 (T = 4) highest, then T2, then T3.
+
+Timeline for one hyperperiod (LCM of 4, 6, 12 = 12 ms):
+
+```
+time (ms):  0  1  2  3  4  5  6  7  8  9  10 11 12
+running:    T1 T2 T2 T3 T1 -- T2 T2 T1 -- -- -- (repeat)
+```
+
+- 0 to 1: T1 runs (highest). 1 to 3: T2. 3 to 4: T3.
+- 4 to 5: T1 released again, runs. 5 to 6: idle.
+- 6 to 8: T2 released again at 6, runs. 8 to 9: T1 released at 8, runs.
+- 9 to 12: idle.
+
+All three finished before their deadlines. The CPU was busy 8 out of 12 ms = 0.667, which matches the U.
+
+### 5. Example 2: fails the test, and really fails
+
+Two tasks:
+
+- T1: C = 2 ms, T = 5 ms, U = 0.400
+- T2: C = 4 ms, T = 7 ms, U = 0.571
+
+Total U = 0.971. Bound for n = 2 is 0.828. Above the bound, so the test can't guarantee anything. Let me draw it. T1 has higher priority (shorter period).
+
+```
+time (ms):  0  1  2  3  4  5  6  7
+running:    T1 T1 T2 T2 T2 T1 T1 ..
+```
+
+- 0 to 2: T1 runs. 2 to 5: T2 runs and has done 3 of its 4 ms.
+- At t = 5, T1 is released again and preempts T2. T1 runs 5 to 7.
+- At t = 7 T2's deadline arrives, but T2 still needs 1 more ms. **Deadline missed.**
+
+So with RMS this set fails. The CPU is not even 100 percent loaded, but the fixed priorities waste some time.
+
+### 6. EDF (just to know)
+
+**Earliest Deadline First**: at each moment, run the task whose deadline is **nearest**. Priorities change dynamically. For independent periodic tasks with D = T it can use up to **100 percent** of the CPU (U <= 1). So example 2 would work under EDF.
+
+But FreeRTOS doesn't support it directly, since it uses fixed priorities. EDF also behaves badly when overloaded. That is why RMS is more popular in practice (simple, predictable).
+
+### 7. Measuring C (WCET)
+
+RMS needs the execution time of each task, and guessing is not enough. Ways to measure on an ARM Cortex-M:
+
+- **GPIO toggle**: set a pin at the start of the task body and clear it at the end. Measure the pulse width with a logic analyzer. Look at the **longest** pulse.
+- **DWT cycle counter** (on Cortex-M3 and above): read `DWT->CYCCNT` before and after the code and subtract. Gives the exact cycle count.
+- **Run-time stats** from FreeRTOS (`vTaskGetRunTimeStats`) for the average CPU share per task.
+
+Remember to measure with the worst case input (longest code path, ISRs happening in the middle) and then add margin. Remember that an ISR firing during the task also adds to the task's response time.
+
+### 8. Implementing a periodic task in FreeRTOS
+
+Using `vTaskDelay` for a fixed period has a **drift** problem: it waits N ticks **after** the work finishes, so the real period is work time + N. If the work time varies, the period varies too (jitter).
+
+`xTaskDelayUntil` fixes this. It wakes the task at **exact multiples** of the period from a reference time.
+
+```c
+void vPeriodicTask(void *p)
+{
+    TickType_t xLastWakeTime = xTaskGetTickCount();   // reference time
+    const TickType_t xPeriod = pdMS_TO_TICKS(10);
+
+    for (;;) {
+        do_the_work();                                 // takes variable time
+        xTaskDelayUntil(&xLastWakeTime, xPeriod);      // wake at t0 + 10, +20, +30...
+    }
+}
+```
+
+- In older FreeRTOS versions the function is called `vTaskDelayUntil` (same idea). The newer `xTaskDelayUntil` also returns whether the task actually had to wait. If it returns `pdFALSE`, the task already missed its next wake time, which means a **deadline was missed**. Good place to log an error.
+- `xLastWakeTime` is updated automatically by the function. Don't change it.
+
+### 9. Assigning FreeRTOS priorities using RMS
+
+In FreeRTOS a **bigger number is higher priority**. So for RMS:
+
+- Sort the tasks by period, shortest first
+- Give the shortest period the biggest priority number
+- Leave priority 0 for the Idle task
+- Don't give many tasks the same priority, unless on purpose (time slicing)
+
+Non periodic (event-driven) tasks, like the one that handles an interrupt, don't fit pure RMS. A common approach is to treat them with a worst-case minimum inter-arrival time as their "period", or to give priority by how urgent the response needs to be.
+
+### 10. Mini project: motor monitor with four tasks
+
+A small project that combines all the days. The idea: a controller reads motor current and vibration, runs a small analysis on a window of samples, and sends the result out over CAN. (The "analysis" is a placeholder function that can be replaced with a real model later.)
+
+Block diagram:
+
+```
+ ADC (current, vibration)
+        |
+   [Sample Task]  ---- xSampleQueue ---->  [Inference Task]
+   period 10 ms                                   |
+                                          xCanTxQueue
+                                                  |
+                                           [CAN Tx Task] ----> CAN bus
+
+   [Health Task]  every 1 s: stack and heap check, heartbeat message to CAN
+   [Software timer] 500 ms: blink LED (alive indicator)
+```
+
+Task table (priority number, higher = more urgent):
+
+- **Sample task**: priority 4. Period 10 ms, the shortest, so highest priority (RMS). Short job.
+- **CAN Tx task**: priority 3. Event driven, very short work, blocks on a queue. Gets above the inference task so messages go out promptly.
+- **Inference task**: priority 2. Long computation. Runs when a window of 16 samples is full. It must **not** be able to delay the sampling.
+- **Health task**: priority 1. Low priority housekeeping every 1 s.
+
+Concepts used: tasks and priorities (Day 1, 2), queues (Day 3), gatekeeper task so no mutex is needed for the CAN peripheral (Day 3, 4), timeouts on queue operations (Day 5), software timer (Day 6), stack monitoring and heap checks (Day 7), RMS and `xTaskDelayUntil` (Day 8).
+
+Code skeleton:
+
+```c
+#include "FreeRTOS.h"
+#include "task.h"
+#include "queue.h"
+#include "timers.h"
+
+#define WINDOW_SIZE       16
+#define SAMPLE_PERIOD_MS  10
+
+typedef struct {
+    uint16_t current_mA;
+    uint16_t vibration;
+    uint32_t tick;
+} Sample_t;
+
+typedef struct {
+    uint32_t id;
+    uint8_t  data[8];
+    uint8_t  len;
+} CanMsg_t;
+
+static QueueHandle_t xSampleQueue;
+static QueueHandle_t xCanTxQueue;
+static TaskHandle_t  xSampleHandle, xInferHandle, xCanHandle, xHealthHandle;
+static volatile uint32_t ulDroppedSamples = 0;
+```
+
+Sample task (periodic):
+
+```c
+static void vSampleTask(void *p)
+{
+    TickType_t xLastWake = xTaskGetTickCount();
+    Sample_t s;
+
+    for (;;) {
+        s.current_mA = adc_read_current();
+        s.vibration  = adc_read_vibration();
+        s.tick       = xTaskGetTickCount();
+
+        if (xQueueSend(xSampleQueue, &s, 0) != pdPASS) {
+            ulDroppedSamples++;          // queue full, count it, never block here
+        }
+        xTaskDelayUntil(&xLastWake, pdMS_TO_TICKS(SAMPLE_PERIOD_MS));
+    }
+}
+```
+
+Inference task (event driven, waits for data):
+
+```c
+static void vInferenceTask(void *p)
+{
+    Sample_t window[WINDOW_SIZE];
+    CanMsg_t msg;
+    uint8_t n = 0;
+
+    for (;;) {
+        if (xQueueReceive(xSampleQueue, &window[n], portMAX_DELAY) == pdPASS) {
+            n++;
+            if (n == WINDOW_SIZE) {
+                n = 0;
+                uint8_t status = run_model(window, WINDOW_SIZE);   // placeholder
+
+                msg.id      = 0x100;
+                msg.len     = 2;
+                msg.data[0] = status;            // 0 = normal, 1 = warning, 2 = fault
+                msg.data[1] = (uint8_t)(window[WINDOW_SIZE - 1].current_mA / 100);
+                xQueueSend(xCanTxQueue, &msg, pdMS_TO_TICKS(10));
+            }
+        }
+    }
+}
+```
+
+CAN task (gatekeeper: the only task that touches the CAN peripheral):
+
+```c
+static void vCanTxTask(void *p)
+{
+    CanMsg_t msg;
+
+    for (;;) {
+        if (xQueueReceive(xCanTxQueue, &msg, portMAX_DELAY) == pdPASS) {
+            if (can_transmit(msg.id, msg.data, msg.len) != 0) {
+                // transmit failed (bus busy or error), log or retry
+            }
+        }
+    }
+}
+```
+
+Health task and timer:
+
+```c
+static void vHealthTask(void *p)
+{
+    CanMsg_t hb = { .id = 0x700, .len = 1 };
+    TickType_t xLastWake = xTaskGetTickCount();
+
+    for (;;) {
+        UBaseType_t s1 = uxTaskGetStackHighWaterMark(xSampleHandle);
+        UBaseType_t s2 = uxTaskGetStackHighWaterMark(xInferHandle);
+        size_t heapMin = xPortGetMinimumEverFreeHeapSize();
+        (void)s1; (void)s2; (void)heapMin;     // print or log these during testing
+
+        hb.data[0] = (uint8_t)ulDroppedSamples;
+        xQueueSend(xCanTxQueue, &hb, 0);
+
+        xTaskDelayUntil(&xLastWake, pdMS_TO_TICKS(1000));
+    }
+}
+
+static void vLedTimerCallback(TimerHandle_t t)
+{
+    toggle_led();                    // short and non-blocking
+}
+```
+
+main:
+
+```c
+int main(void)
+{
+    hardware_init();
+
+    xSampleQueue = xQueueCreate(32, sizeof(Sample_t));
+    xCanTxQueue  = xQueueCreate(8,  sizeof(CanMsg_t));
+
+    configASSERT(xSampleQueue && xCanTxQueue);
+
+    xTaskCreate(vSampleTask,    "Sample", 128, NULL, 4, &xSampleHandle);
+    xTaskCreate(vCanTxTask,     "CAN",    192, NULL, 3, &xCanHandle);
+    xTaskCreate(vInferenceTask, "Infer",  512, NULL, 2, &xInferHandle);
+    xTaskCreate(vHealthTask,    "Health", 256, NULL, 1, &xHealthHandle);
+
+    TimerHandle_t led = xTimerCreate("LED", pdMS_TO_TICKS(500), pdTRUE, NULL, vLedTimerCallback);
+    xTimerStart(led, 0);
+
+    vTaskStartScheduler();
+    for (;;);
+}
+```
+
+The stack sizes here are only a first guess. Check them with the high water mark (Day 7) and then adjust.
+
+### 11. Things to test in the mini project
+
+- Toggle a GPIO in the sample task and check with a logic analyzer that the period really is 10 ms with low jitter
+- Make the inference task artificially slow and confirm the sample task keeps its 10 ms rhythm (this proves the priorities are right)
+- Fill the queue on purpose and see that `ulDroppedSamples` counts up and nothing hangs
+- Print the high water marks and heap minimum after running for a few minutes
+- Unplug the CAN bus and check that the system doesn't freeze (timeouts in action)
+- Compute the CPU utilization from the measured C values and compare with the RMS bound
+
+### Day 8 summary
+
+- Periodic task = period T, execution time C (WCET), deadline D (usually = T). Utilization = C / T
+- RMS: shorter period gets higher priority, fixed priorities
+- Test: U <= n(2^(1/n) - 1). About 0.69 for many tasks. Sufficient but not necessary
+- EDF can reach 100 percent but FreeRTOS doesn't do it natively
+- Measure C using GPIO toggling or the DWT cycle counter, always with the worst case
+- Use `xTaskDelayUntil` (not `vTaskDelay`) for exact periods
+- Keep high priority tasks short, push long computation to a lower priority task
+
+---
+
+## Final quick revision: things to remember
+
+- RTOS = **predictable** timing. Task = loop + own stack + priority, tracked by a TCB
+- Task states: Running, Ready, Blocked, Suspended
+- Scheduler: highest priority Ready task runs. Same priority shares time. Tick = SysTick, switch done in PendSV
+- Queue: pass data (copy). Semaphore: signal. Mutex: protect a resource (priority inheritance)
+- Priority inversion fix = mutex with inheritance. Deadlock fix = same lock order + timeouts
+- ISR: short, `FromISR` only, then `portYIELD_FROM_ISR`. Defer work to a task
+- Task notification: lightweight signal. Software timer: callback in timer task, no blocking. Event group: wait on many bits
+- Memory: use heap_4 (or static allocation), check return values, size stacks with the high water mark
+- RMS: shorter period = higher priority, check utilization against the bound
+
+---
+
 ## Doubts / To revise
 
 - What exactly happens if two tasks of the same priority and one of them blocks in the middle of its time slice?
 - Look at the actual PendSV assembly code in the FreeRTOS port file
-- Try the producer-consumer, mutex, and priority inversion examples on a real board or in the FreeRTOS simulator
+- Try the producer-consumer, mutex, priority inversion and mini project examples on a real board or in the FreeRTOS simulator
 - Why does a queue copy data instead of using a reference, and when is that a problem?
 - Check what FreeRTOS does when a task holding two mutexes is boosted
-- Next topics: memory management (heap_1 to heap_5), stack overflow detection, Rate Monotonic Scheduling, mini project
+- Response time analysis: the exact test for RMS when the utilization is above the bound
+- Look at FreeRTOS+Trace or SystemView to see a real timeline

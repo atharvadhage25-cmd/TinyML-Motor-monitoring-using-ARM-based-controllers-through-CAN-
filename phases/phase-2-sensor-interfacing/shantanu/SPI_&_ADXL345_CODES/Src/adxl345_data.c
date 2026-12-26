@@ -1,23 +1,44 @@
+
 #include "adxl345.h"
 
-HAL_StatusTypeDef ADXL345_ReadXYZ(ADXL345_Data *data)
+static float accel_x;
+static float accel_y;
+static float accel_z;
+
+void ADXL345_CollectData(void)
 {
-    uint8_t raw[6];
+    ADXL345_ReadXYZ(&accel_x, &accel_y, &accel_z);
+}
 
-    if (data == NULL)
+float ADXL345_GetX(void)
+{
+    return accel_x;
+}
+
+float ADXL345_GetY(void)
+{
+    return accel_y;
+}
+
+float ADXL345_GetZ(void)
+{
+    return accel_z;
+}
+uint8_t ADXL345_ReadFifo(int16_t samples[][3], uint8_t max_samples)
+{
+    uint8_t count = ADXL345_GetFifoEntries();
+
+    if (count > max_samples)
     {
-        return HAL_ERROR;
+        count = max_samples;
     }
 
-    HAL_StatusTypeDef status = ADXL345_SPI_ReadRegisters(ADXL345_REG_DATAX0, raw, 6);
-    if (status != HAL_OK)
+    for (uint8_t i = 0; i < count; i++)
     {
-        return status;
+        ADXL345_ReadRaw(&samples[i][0],
+                        &samples[i][1],
+                        &samples[i][2]);
     }
 
-    data->x = (int16_t)((raw[1] << 8) | raw[0]);
-    data->y = (int16_t)((raw[3] << 8) | raw[2]);
-    data->z = (int16_t)((raw[5] << 8) | raw[4]);
-
-    return HAL_OK;
+    return count;
 }

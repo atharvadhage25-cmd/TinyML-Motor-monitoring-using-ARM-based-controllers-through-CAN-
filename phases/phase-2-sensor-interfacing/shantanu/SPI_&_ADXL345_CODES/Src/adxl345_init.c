@@ -1,35 +1,31 @@
+
 #include "adxl345.h"
 
-HAL_StatusTypeDef ADXL345_Init(void)
+uint8_t ADXL345_Init(void)
 {
-    uint8_t id = 0;
-    HAL_StatusTypeDef status;
+    uint8_t device_id;
 
-    HAL_GPIO_WritePin(ADXL345_CS_PORT, ADXL345_CS_PIN, GPIO_PIN_SET);
     HAL_Delay(10);
 
-    status = ADXL345_SPI_ReadRegisters(ADXL345_REG_DEVID, &id, 1);
-    if (status != HAL_OK)
+    device_id = ADXL345_ReadRegister(ADXL345_DEVID);
+
+    if (device_id != 0xE5)
     {
-        return status;
+        return 0;
     }
 
-    if (id != ADXL345_DEVICE_ID)
-    {
-        return HAL_ERROR;
-    }
+    /* Set output data rate to 800 Hz */
+    ADXL345_WriteRegister(ADXL345_BW_RATE, 0x0D);
 
-    status = ADXL345_SPI_WriteRegister(ADXL345_REG_BW_RATE, ADXL345_BW_RATE_VALUE);
-    if (status != HAL_OK)
-    {
-        return status;
-    }
+    /* Set full resolution and +/-4g range */
+    ADXL345_WriteRegister(ADXL345_DATA_FORMAT, 0x09);
+    /* Enable FIFO stream mode */
+    ADXL345_WriteRegister(ADXL345_FIFO_CTL, 0x80);
 
-    status = ADXL345_SPI_WriteRegister(ADXL345_REG_DATA_FORMAT, ADXL345_DATA_FORMAT_VALUE);
-    if (status != HAL_OK)
-    {
-        return status;
-    }
+    /* Enable measurement mode */
+    ADXL345_WriteRegister(ADXL345_POWER_CTL, 0x08);
 
-    return ADXL345_SPI_WriteRegister(ADXL345_REG_POWER_CTL, ADXL345_POWER_CTL_VALUE);
+    HAL_Delay(10);
+
+    return 1;
 }
